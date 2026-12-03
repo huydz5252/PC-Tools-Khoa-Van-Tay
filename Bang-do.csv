@@ -1,0 +1,4 @@
+﻿Ca,Lan,IP_ESP32,Giao_dien,Tep_pcapng,Bo_loc,So_goi,So_byte,Thoi_luong_s,Phan_hoi_HTTP_ms,So_goi_TCP_truyen_lai,BIN_byte,Trang_thai,Ghi_chu
+Status,1,,,01-status.pcapng,,,,,,,,,
+OTA,1,,,02-ota.pcapng,,,,,,,,,
+Cloud,1,,,03-cloud.pcapng,,,,,,,,,

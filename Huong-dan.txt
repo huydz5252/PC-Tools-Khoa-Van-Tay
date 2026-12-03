@@ -1,0 +1,134 @@
+PC TOOLS — HỆ THỐNG KHÓA CỬA VÂN TAY
+Hướng dẫn Windows
+
+1. MÃ NGUỒN ĐÃ ĐỐI CHIẾU
+
+Tệp He-thong-khoa-cua-van-tay-main.zip
+SHA-256 58d7c026a4a474d3a80ac844ddc99daffe31bf5d4fc94cf6bf57f9b26cf94e75
+
+• ESP32/src/ota.cpp nhận firmware STM32 dạng BIN thô, tối đa 61.440 byte,
+  qua HTTP POST /upload, form field fw. Hàm prvCheckImage kiểm tra hai
+  word vector đầu. ESP32 đệm 0xFF tới bội số 4 và tính CRC32; nếu STM32
+  còn phản hồi thì đợi OTA_READY trước khi nạp qua bootloader ROM.
+• ESP32/src/cloud.cpp dùng HTTPS GET để gửi log và lấy bảng tên người
+  dùng từ Google Apps Script/Sheet. ESP32/src/net.cpp cấu hình Wi-Fi và
+  NTP. ZIP không có broker, topic hay trình xử lý lệnh MQTT mở cửa.
+• STM32/src/task_comm.c dùng boot_id và event_counter để định danh log.
+  ESP32/src/stm32_link.cpp và ESP32/src/log_store.cpp lọc trùng theo cặp
+  device/event trong bộ nhớ RAM 32 mục. ACK_STORED được gửi cả khi đã
+  thấy ID. Sau khi mục bị thay thế hoặc mất RAM do khởi động lại ESP32,
+  bộ nhớ này không còn nhận ra ID cũ.
+
+2. CÀI CÔNG CỤ
+
+Giải nén PC-Tools.zip. Các lệnh PowerShell bên dưới chạy trong thư mục
+PC-Tools. Cần Python 3.9+, OpenSSL 3.x và heatshrink CLI. Python chỉ dùng
+thư viện chuẩn.
+
+Để tự biên dịch CLI đã kèm mã nguồn, cài MSYS2 rồi mở MSYS2 UCRT64.
+Chạy lệnh sau để cài Python, GCC và OpenSSL nếu chưa có:
+
+    pacman -S --needed mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-openssl
+
+Quay lại PowerShell. Với MSYS2 đặt ở C:\msys64, thêm công cụ vào PATH của
+cửa sổ hiện tại. Nếu cài ở nơi khác, sửa lại đường dẫn.
+
+    $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
+    python --version
+    openssl version
+    gcc -O2 vendor/heatshrink/heatshrink.c vendor/heatshrink/heatshrink_encoder.c vendor/heatshrink/heatshrink_decoder.c -o heatshrink.exe
+    .\heatshrink.exe -h
+
+Nếu đã có heatshrink CLI, dùng --heatshrink với đường dẫn tới tệp đó.
+Có thể chỉ định openssl.exe bằng --openssl. Mã nguồn heatshrink 0.4.1
+được lấy từ commit 7d419e1fa4830d0b919b9b6a91fe2fb786cf3280. Giấy phép
+nằm trong vendor/heatshrink/LICENSE.
+
+3. TẠO KHÓA, ĐÓNG GÓI VÀ CHUẨN BỊ BIN CHO ESP32
+
+a. Build ứng dụng STM32 trong Keil bằng cấu hình của nhóm. Xuất ảnh BIN
+   vùng ứng dụng bắt đầu ở 0x08000000. Nếu chỉ có AXF, có thể dùng
+   fromelf của bộ ARM Compiler đang dùng trong Keil:
+
+    fromelf --bin --output firmware.bin firmware.axf
+
+   Sao chép firmware.bin vào thư mục công cụ. Kiểm tra ảnh là bản build
+   dự kiến cho bo của nhóm. Hai word vector cần nằm trong phạm vi mà
+   ota.cpp kiểm tra và ảnh không được vượt quá 60 KiB.
+
+b. Tạo cặp khóa một lần. OpenSSL hỏi mật khẩu để mã hóa khóa riêng.
+   Lưu khóa riêng ngoài repo, gửi khóa công khai qua kênh tin cậy cho
+   người xác minh và đối chiếu fingerprint trước khi dùng khóa.
+
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -aes-256-cbc -out signing-key.pem
+    openssl pkey -in signing-key.pem -pubout -out signing-public.pem
+    openssl pkey -pubin -in signing-public.pem -outform DER -out signing-public.der
+    Get-FileHash signing-public.der -Algorithm SHA256
+
+c. Đóng gói. Nhập mật khẩu khóa riêng khi OpenSSL hỏi.
+
+    python -X utf8 firmware_pack.py pack firmware.bin firmware.hsfw --key signing-key.pem --heatshrink .\heatshrink.exe
+
+d. Trên máy nạp, dùng bản khóa công khai đã xác thực để kiểm tra chữ
+   ký rồi giải nén. Công cụ chỉ tạo BIN sau khi tất cả kiểm tra thành
+   công. Lần chạy sau hãy chọn tên đầu ra mới nếu tệp đã tồn tại.
+
+    python -X utf8 firmware_pack.py unpack firmware.hsfw firmware-verified.bin --key signing-public.pem --heatshrink .\heatshrink.exe
+    Get-FileHash firmware.bin,firmware-verified.bin -Algorithm SHA256
+
+   Khi có cả hai tệp để đối chiếu, hai SHA-256 phải giống nhau. Gói bị
+   sửa hoặc dùng sai khóa sẽ trả mã thoát 1 và không tạo BIN mới.
+
+e. Đặt mô hình thử ở màn quét vân tay. Mở http://<IP-ESP32>/, chọn
+   firmware-verified.bin và nhấn Nạp. Kiểm tra thông báo trên trang và
+   phiên bản STM32 sau khi khởi động lại. Công cụ ký và kiểm tra trên PC.
+   Máy chủ OTA hiện tại nhận BIN, nên dùng BIN đã xác minh ở bước d.
+   Chữ ký chưa được kiểm tra trên ESP32 và BIN vẫn đi qua HTTP.
+
+4. ĐỊNH DẠNG GÓI HSFW V1
+
+Đây là định dạng trao đổi giữa các PC của bộ công cụ. Header dài 47
+byte, không có padding, các số nguyên nhiều byte là little-endian.
+
+    Offset   Số byte  Nội dung
+       0          4   Magic ASCII HSFW
+       4          1   Phiên bản 1
+       5          1   heatshrink window bits = 8
+       6          1   heatshrink lookahead bits = 4
+       7          4   Độ dài BIN gốc
+      11          4   Độ dài dữ liệu nén N
+      15         32   SHA-256 của BIN gốc
+      47          N   Dữ liệu heatshrink
+      47+N     còn lại Chữ ký ECDSA P-256/SHA-256, mã hóa ASN.1 DER
+
+OpenSSL ký SHA-256 của toàn bộ header nối với dữ liệu nén. PC xác minh
+vùng byte đó trước khi chạy heatshrink. Sau giải nén PC đối chiếu độ dài,
+SHA-256 và vector STM32. Kích thước ghi trong gói tính theo BIN gốc, trước
+khi ESP32 đệm đến bội số 4.
+
+5. KIỂM THỬ GIAO LOG TRÙNG NGOẠI TUYẾN
+
+    python test_log_duplicates.py
+
+Script dùng dữ liệu tổng hợp và mô phỏng bộ nhớ 32 ID như log_store.cpp.
+Lần đầu được lưu và ACK. Bản giống hệt được ACK nhưng tổng số bản ghi
+vẫn là 1. ID mới và cùng event từ thiết bị khác được lưu. Sau khi 32 ID
+mới đẩy ID ban đầu ra khỏi bộ nhớ, bản ghi cũ được tính là mới. Mỗi ca in
+JSON và kết quả chung PASS hoặc mã thoát khác 0 nếu sai.
+
+Mô hình này kiểm tra hành vi khử trùng dự kiến. Việc xác nhận trên bo
+cần log UART/Serial và số bản ghi thực tế, còn kiểm thử lệnh MQTT cần
+một triển khai MQTT tương ứng. Script chạy ngoại tuyến với log giả,
+không kết nối broker hoặc gửi lệnh điều khiển.
+
+6. ĐO MẠNG VÀ KẾT QUẢ ĐÃ CHẠY
+
+Xem Wireshark-Hotspot.txt để bắt gói và ghi bảng đo.
+Đã chạy trên Windows với Python 3.12, OpenSSL 3.4.1 và heatshrink 0.4.1.
+Ảnh tổng hợp 61.195 byte cho phần nén 6.487 byte. BIN khôi phục có SHA-256
+giống hệt đầu vào. Gói bị lật một byte và khóa công khai sai đều bị từ
+chối. Mô phỏng giao trùng qua đủ năm ca. Chưa thử nạp bo hay đo pcapng.
+
+Nguồn
+https://github.com/atomicobject/heatshrink/tree/7d419e1fa4830d0b919b9b6a91fe2fb786cf3280
+https://www.msys2.org/

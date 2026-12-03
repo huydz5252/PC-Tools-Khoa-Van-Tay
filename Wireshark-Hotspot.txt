@@ -1,0 +1,108 @@
+WIRESHARK TRÊN WINDOWS MOBILE HOTSPOT
+Đo lưu lượng của mô hình STM32F103 + ESP32-C3
+
+1. KẾT NỐI MÔ HÌNH
+
+• Cài Wireshark kèm Npcap từ wireshark.org. Trên Windows mở Settings →
+  Network & internet → Mobile hotspot. Chọn nguồn Internet cần chia sẻ,
+  chia sẻ qua Wi-Fi và đặt băng tần 2,4 GHz nếu Windows có tùy chọn.
+• Điền tên mạng và mật khẩu hotspot vào WIFI_SSID/WIFI_PASS trong
+  ESP32/include/config.h, sau đó build/nạp ESP32 bằng cấu hình
+  PlatformIO của nhóm. Mở Serial Monitor 115200 và ghi IP từ dòng
+  [NET] WiFi OK. Ví dụ bên dưới dùng 192.168.137.23; thay bằng IP thật.
+• Mở http://192.168.137.23/status trên Windows để thấy JSON. Có thể
+  làm phép đo này trước khi nạp firmware và không cần kích servo.
+
+2. CHỌN GIAO DIỆN BẮT GÓI
+
+Giữ hotspot bật, rồi chạy PowerShell:
+
+    Get-NetAdapter -IncludeHidden |
+      Where-Object InterfaceDescription -like '*Wi-Fi Direct Virtual Adapter*' |
+      Format-Table Name, Status, InterfaceDescription
+
+Trong Wireshark mở Capture → Options. Chọn adapter tương ứng với
+hotspot đang hoạt động, thường hiện dạng Local Area Connection* n hoặc
+Microsoft Wi-Fi Direct Virtual Adapter. Bắt đầu không đặt capture filter.
+Tải lại /status rồi nhập display filter:
+
+    ip.addr == 192.168.137.23 && tcp.port == 80
+
+Thấy HTTP hoặc TCP giữa PC và ESP32 là dấu hiệu đã chọn đúng giao diện.
+Nếu Wireshark không thấy adapter, mở lại sau khi bật hotspot, kiểm tra
+Npcap và chạy Wireshark với quyền quản trị nếu Npcap giới hạn quyền.
+Nếu có adapter mà không thấy lưu lượng, thử từng giao diện và dùng lại
+phép đo /status. Trên giao diện Internet sau NAT, IP nội bộ của ESP32
+có thể đã được thay thế; đừng dùng IP đó để lọc phía sau NAT. Nếu hệ
+thống vẫn không cho bắt phía hotspot, dùng router/AP có chức năng
+capture cho mô hình và ghi rõ điểm đo đã thay đổi.
+
+3. BA PHÉP ĐO
+
+A. HTTP /status. Lưu 01-status.pcapng.
+   Bắt gói trước rồi gọi URL 3 lần, ví dụ:
+
+    1..3 | ForEach-Object {
+      curl.exe -sS "http://192.168.137.23/status"
+      Start-Sleep -Seconds 1
+    }
+
+   Dùng ip.addr kết hợp với http.request.uri == "/status" để tìm
+   request. Chọn một request, xem tcp.stream trong phần TCP, rồi lọc
+   tcp.stream == N để thấy cả hai chiều. Lấy mốc request và response
+   tương ứng bằng frame.time_relative, hoặc dùng trường http.time nếu
+   Wireshark hiển thị. Ghi thời gian phản hồi bằng mili giây.
+
+B. HTTP nạp STM32 trên mô hình. Lưu 02-ota.pcapng.
+   Bắt trước khi nhấn Nạp firmware-verified.bin trên trang ESP32.
+   Dùng ip.addr kết hợp display filter sau để xác định request:
+
+    http.request.method == "POST" && http.request.uri == "/upload"
+
+   Lấy tcp.stream của POST và lọc toàn stream để thống kê. Tách ba mốc:
+   lúc nhấn Nạp trên trình duyệt, lúc HTTP /upload trả mã 200 và lúc
+   /status báo st=3 (xong) hoặc st=4 (lỗi). HTTP 200 xác nhận giai đoạn
+   nhận file; trạng thái cuối mới cho biết kết quả nạp. Khi trình duyệt
+   dùng lại kết nối, báo cáo rõ số liệu theo cả stream hay theo khoảng
+   frame của riêng POST. Các GET /status có thể nằm cùng stream.
+   Kích thước file BIN và số byte trong capture có ý nghĩa khác nhau
+   vì capture gồm multipart, giao thức, ACK và có thể có truyền lại.
+
+C. HTTPS gửi log/tải bảng tên. Lưu 03-cloud.pcapng.
+   ESP32 phải có Internet và cấu hình URL Cloud của nhóm. Bắt trước khi
+   bấm Cập nhật tên ngay trên trang hoặc tạo một log hợp lệ trong buổi
+   thử. Đối chiếu giờ với dòng [CLOUD] trên Serial. Dùng bộ lọc:
+
+    ip.addr == 192.168.137.23 && tcp.port == 443
+
+   Thêm tls.handshake.type == 1 để tìm ClientHello, hoặc xem DNS bằng
+   ip.addr == 192.168.137.23 && dns. Có thể thấy nhiều kết nối do Google
+   chuyển hướng. Báo cáo gói, byte, thời lượng và các mốc TLS nhìn được.
+   Đường dẫn HTTPS, nội dung log và HTTP status nằm trong TLS; đối chiếu
+   kết quả ứng dụng bằng Serial hoặc Sheet. Nếu Cloud chưa cấu hình,
+   ghi “chưa đo” cho ca này.
+
+4. GHI SỐ LIỆU
+
+• Với filter theo stream hoặc khoảng frame đã chọn, mở Statistics →
+  Conversations → TCP. Bật Limit to display filter. Ghi Packets, Bytes,
+  Duration và phạm vi đo, hoặc dùng Copy → CSV. Để tách chiều, dùng
+  các cột A→B/B→A và kiểm tra A/B tương ứng IP nào.
+• Để đếm gói Wireshark đánh dấu truyền lại, giữ phạm vi đo và thêm:
+
+    (tcp.analysis.retransmission || tcp.analysis.fast_retransmission || tcp.analysis.spurious_retransmission)
+
+  Các cờ này là phân tích TCP từ điểm bắt, không đo lần phát lại ở tầng
+  ứng dụng hay truyền lại vô tuyến.
+• Dùng Statistics → I/O Graphs nếu cần đồ thị gói/giây. Dùng cùng một
+  bộ lọc và khoảng thời gian khi so sánh. Nếu đo nhiều lần, giữ nguyên
+  điều kiện Wi-Fi, ghi từng lần, rồi tính trung vị cho mỗi ca.
+• Điền mẫu Bang-do.csv. Ghi IP, giao diện, filter hoặc tcp.stream, số
+  byte BIN và tên pcapng để người khác tái lập phép đo. Tệp bắt OTA HTTP
+  có thể chứa firmware hoặc thông tin xác thực của mô hình; chỉ lưu và
+  chia sẻ theo phạm vi nhóm đã thống nhất.
+
+Nguồn
+https://learn.microsoft.com/en-us/hololens/hololens2-diagnose-network-issues
+https://www.wireshark.org/docs/wsug_html_chunked/ChStatConversations.html
+https://www.wireshark.org/download.html
